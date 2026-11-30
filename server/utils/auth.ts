@@ -47,7 +47,6 @@ export function optionalUser(event: H3Event): AuthPayload | null {
 
 export function requireUser(event: H3Event): AuthPayload {
   const user = optionalUser(event);
-  console.log(user);
 
   if (!user) {
     throw createError({

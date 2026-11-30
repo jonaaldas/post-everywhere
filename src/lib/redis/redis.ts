@@ -6,7 +6,8 @@ let redis: Redis | null = null;
 
 export function getRedis(): Redis {
   if (!redis) {
-    redis = new Redis(env.redisUrl, { lazyConnect: true, maxRetriesPerRequest: 3 });
+    const options = { lazyConnect: true, maxRetriesPerRequest: 3 };
+    redis = env.redisUrl ? new Redis(env.redisUrl, options) : new Redis(options);
   }
   return redis;
 }

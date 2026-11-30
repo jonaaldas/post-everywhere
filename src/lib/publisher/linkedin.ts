@@ -315,15 +315,22 @@ async function waitForVideoAvailable(accessToken: string, videoUrn: string): Pro
   }
 }
 
-export const linkedinPublisher: Publisher = {
-  async publish(content: string, accessToken: string, media?: MediaItem[]): Promise<PublishResult> {
+// Direct publishing can use the author already saved during OAuth. Existing
+// callers keep the profile lookup fallback and the same Publisher interface.
+export const linkedinPublisher = {
+  async publish(
+    content: string,
+    accessToken: string,
+    media?: MediaItem[],
+    savedAuthorUrn?: string
+  ): Promise<PublishResult> {
     try {
       const mediaValidation = validateLinkedInMedia(media);
       if (mediaValidation) {
         return mediaValidation;
       }
 
-      const authorUrn = await getPersonUrn(accessToken);
+      const authorUrn = savedAuthorUrn ?? await getPersonUrn(accessToken);
       const images = media?.filter((m) => m.type === 'image') ?? [];
       const video = media?.find((m) => m.type === 'video');
       let postBody: Record<string, unknown>;
@@ -419,4 +426,4 @@ export const linkedinPublisher: Publisher = {
       return createErrorResult(err.message ?? 'Unknown LinkedIn error');
     }
   },
-};
+} satisfies Publisher;
