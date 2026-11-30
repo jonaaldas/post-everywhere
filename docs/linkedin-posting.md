@@ -1,5 +1,35 @@
 # Publish LinkedIn text and images
 
+## Create a post in the app
+
+Sign in and choose **Create post** in the navigation or on the Posts page, or
+open `/posts/new`. Enter text, optionally select JPG/PNG/GIF images, and inspect
+the live preview. Image order follows selection order; remove a file to change
+the selection. The browser composer supports up to 20 images and 4 MiB total,
+leaving room for multipart headers below the hosting limit.
+
+The composer is always discoverable after signing in. It checks the existing
+LinkedIn connection and offers a Settings link if disconnected; only the review
+and publish actions depend on connection state. No plan, feature flag, or new
+environment variable is required. **Review post** opens a confirmation dialog;
+only **Publish to LinkedIn** submits the request. Editing, selecting images,
+previewing, and canceling the dialog do not upload or publish anything. Failed
+requests retain the text and selected files and are never automatically retried.
+The draft stays in memory while this page is open; it is not an autosaved draft.
+As with the direct API below, published posts do not enter the GitHub draft list.
+
+Browser regression checks: start the app locally, then run
+`pnpm test:ui:composer`. The script uses installed Google Chrome and Playwright's
+FFmpeg binary (`pnpm exec playwright install ffmpeg` if needed). It intercepts
+every API request and simulates publishing locally; no real post is created.
+Setting `COMPOSER_TEST_BASE_URL=https://post-everywhere-lake.vercel.app` verifies
+shipped production UI assets with mocked account reads and all server API
+requests intercepted. In production mode the test never clicks the final
+publish action and aborts any attempted publish. Evidence is saved outside the
+repository under `../artifacts/`.
+
+## Direct API
+
 `POST /api/linkedin/posts` publishes immediately using the signed-in user's saved
 LinkedIn connection. It does not create a GitHub draft, call an AI service, or
 require a new API key. Do not run publishing examples until Jonathan authorizes

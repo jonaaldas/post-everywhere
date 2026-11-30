@@ -86,6 +86,8 @@ async function readInput(event: H3Event): Promise<{ text: string; files: File[];
     }
   }
 
+  // Browsers serialize multipart text with CRLF; count/display logical newlines.
+  if (typeof text === 'string') text = text.replace(/\r\n/g, '\n');
   if (typeof text !== 'string' || !text.trim() || text.length > 3000) {
     reject('text must contain 1 to 3000 characters');
   }

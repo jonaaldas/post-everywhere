@@ -18,6 +18,7 @@ const route = useRoute()
 
 const navigation = [
   { label: 'Posts', to: '/' },
+  { label: 'Create post', to: '/posts/new' },
   { label: 'Webhook Logs', to: '/webhook-logs' },
   { label: 'Settings', to: '/settings' },
 ]
@@ -34,15 +35,15 @@ async function handleLogout() {
     <div class="mx-auto flex min-h-screen max-w-6xl flex-col px-6 pb-12 pt-6 sm:px-8 lg:px-10">
       <header
         v-if="auth.isAuthenticated"
-        class="mb-10 flex items-center justify-between rounded-[28px] border border-border/70 bg-card/80 p-4 shadow-[0_18px_60px_-36px_rgba(15,23,42,0.45)] backdrop-blur sm:px-6"
+        class="mb-10 flex flex-wrap items-center justify-between gap-4 rounded-[28px] border border-border/70 bg-card/80 p-4 shadow-[0_18px_60px_-36px_rgba(15,23,42,0.45)] backdrop-blur sm:px-6"
       >
-        <div class="flex items-center gap-6">
+        <div class="flex min-w-0 flex-wrap items-center gap-4 lg:gap-6">
           <NuxtLink class="flex items-center gap-2 text-lg font-semibold tracking-[-0.03em] text-foreground" to="/">
             <Send class="size-5" />
             Post Everywhere
           </NuxtLink>
 
-          <nav class="flex items-center gap-1 rounded-full border border-border/70 bg-background/80 p-1">
+          <nav class="flex max-w-full flex-wrap items-center gap-1 rounded-2xl border border-border/70 bg-background/80 p-1 sm:rounded-full">
             <NuxtLink
               v-for="item in navigation"
               :key="item.to"

@@ -104,6 +104,15 @@ describe('POST /api/linkedin/posts (in-memory HTTP, mocked network)', () => {
     expect(lastPost().content).toEqual({ media: { title: 'Image', id: 'urn:li:image:1' } });
   });
 
+  it('accepts 3000 characters of multiline browser multipart text after normalizing CRLF', async () => {
+    const data = form(0);
+    const text = 'a\n'.repeat(1500);
+    data.set('text', text);
+    linkedInResponses(0);
+    expect((await call(data)).status).toBe(201);
+    expect(lastPost().commentary).toBe(text);
+  });
+
   it('uploads two PNGs in order and sends multiImage exactly once without a profile lookup', async () => {
     linkedInResponses(2);
     expect((await call(form())).status).toBe(201);

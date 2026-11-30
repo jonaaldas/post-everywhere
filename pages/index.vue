@@ -3,7 +3,7 @@ definePageMeta({
   middleware: 'auth',
 })
 
-import { FileText, Image as ImageIcon } from 'lucide-vue-next'
+import { FileText, Image as ImageIcon, Plus } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -123,6 +123,7 @@ async function duplicatePost(e: Event, postId: string) {
   <div class="space-y-6">
     <div class="flex items-center justify-between">
       <h1 class="text-3xl font-semibold tracking-tight">Posts</h1>
+      <Button as-child><NuxtLink to="/posts/new"><Plus class="mr-1.5 size-4" />Create post</NuxtLink></Button>
     </div>
 
     <div class="flex items-center gap-3">
@@ -143,7 +144,7 @@ async function duplicatePost(e: Event, postId: string) {
       <FileText class="mx-auto size-12 text-muted-foreground/50" />
       <h2 class="mt-4 text-lg font-medium">No posts yet</h2>
       <p class="mt-1 text-sm text-muted-foreground">
-        Connect GitHub and watch a repo in
+        Create a LinkedIn post, or connect GitHub and watch a repo in
         <RouterLink to="/settings" class="font-medium text-primary hover:underline">Settings</RouterLink>
         to get started.
       </p>
