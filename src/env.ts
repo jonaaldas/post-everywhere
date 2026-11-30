@@ -39,6 +39,9 @@ export const env = {
   twitterClientSecret: process.env.TWITTER_CLIENT_SECRET?.trim() ?? '',
   linkedinClientId: process.env.LINKEDIN_CLIENT_ID?.trim() ?? '',
   linkedinClientSecret: process.env.LINKEDIN_CLIENT_SECRET?.trim() ?? '',
+  // Optional machine auth, scoped exclusively to POST /api/linkedin/posts.
+  agentApiKeySha256: process.env.PE_AGENT_API_KEY_SHA256?.trim() ?? '',
+  agentUserId: process.env.PE_AGENT_USER_ID?.trim() ?? '',
   redisUrl: process.env.REDIS_URL?.trim(),
   // R2 media storage (optional — feature disabled when absent)
   r2AccountId: process.env.R2_ACCOUNT_ID?.trim() ?? '',

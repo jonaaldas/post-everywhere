@@ -1,12 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, toWebHandler } from 'h3';
+import { createHash } from 'node:crypto';
 
-const { getConnection, mockFetch } = vi.hoisted(() => ({
+const { getConnection, mockFetch, agentConfig } = vi.hoisted(() => ({
   getConnection: vi.fn(), mockFetch: vi.fn(),
+  agentConfig: { agentApiKeySha256: '', agentUserId: '' },
 }));
 vi.mock('../../env.js', () => ({ env: {
   jwtSecret: 'unit-test-signing-secret', encryptionKey: '11'.repeat(32),
   appBaseUrl: 'https://app.test', r2PublicUrl: 'https://cdn.test/assets', nodeEnv: 'test',
+  get agentApiKeySha256() { return agentConfig.agentApiKeySha256; },
+  get agentUserId() { return agentConfig.agentUserId; },
 } }));
 vi.mock('../../db/social/social.js', () => ({ getSocialConnection: getConnection }));
 
@@ -21,11 +25,13 @@ const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+yWZQAAAAASUVORK5CYII=', 'base64'
 );
 let cookie: string;
+const agentKey = `pe_agent_${'u'.repeat(64)}`; // Synthetic unit fixture, never the generated credential.
 
-function call(body: unknown, options: { cookie?: string | null; origin?: string; raw?: boolean } = {}) {
+function call(body: unknown, options: { cookie?: string | null; origin?: string; raw?: boolean; authorization?: string } = {}) {
   const headers = new Headers();
   if (options.cookie !== null) headers.set('cookie', options.cookie ?? cookie);
   if (options.origin) headers.set('origin', options.origin);
+  if (options.authorization !== undefined) headers.set('authorization', options.authorization);
   let payload: BodyInit;
   if (body instanceof FormData) payload = body;
   else {
@@ -63,6 +69,8 @@ describe('POST /api/linkedin/posts (in-memory HTTP, mocked network)', () => {
     vi.resetAllMocks();
     vi.stubGlobal('fetch', mockFetch);
     mockFetch.mockRejectedValue(new Error('Unexpected network request'));
+    agentConfig.agentApiKeySha256 = '';
+    agentConfig.agentUserId = '';
     cookie = `pe_token=${signJwt({ sub: 'owner', email: 'owner@example.test' })}`;
     getConnection.mockResolvedValue({
       userId: 'owner', platformUserId: 'saved-member', accessToken: encrypt('unit-test-linkedin-token'),
@@ -80,6 +88,118 @@ describe('POST /api/linkedin/posts (in-memory HTTP, mocked network)', () => {
 
   it('rejects a cross-origin browser request', async () => {
     expect((await call({ text: 'Hello' }, { origin: 'https://elsewhere.test' })).status).toBe(403);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  function enableAgent() {
+    agentConfig.agentApiKeySha256 = createHash('sha256').update(agentKey).digest('hex');
+    agentConfig.agentUserId = 'agent-owner';
+  }
+
+  it('accepts bearer auth without a cookie and uses only the configured app user and saved member', async () => {
+    enableAgent();
+    linkedInResponses(0);
+    const result = await call({ text: 'Agent post' }, { cookie: null, authorization: `Bearer ${agentKey}` });
+    expect(result.status).toBe(201);
+    expect(getConnection).toHaveBeenCalledWith('agent-owner', 'linkedin');
+    expect(lastPost().author).toBe('urn:li:person:saved-member');
+  });
+
+  it('supports machine-authenticated two-PNG multipart without browser origin requirements', async () => {
+    enableAgent();
+    linkedInResponses(2);
+    expect((await call(form(), { cookie: null, authorization: `bearer ${agentKey}`, origin: 'https://bot.test' })).status).toBe(201);
+    expect(getConnection).toHaveBeenCalledWith('agent-owner', 'linkedin');
+    expect(lastPost().content.multiImage.images).toHaveLength(2);
+  });
+
+  it('keeps cookie authentication working when machine auth is configured', async () => {
+    enableAgent();
+    linkedInResponses(0);
+    expect((await call({ text: 'Browser post' })).status).toBe(201);
+    expect(getConnection).toHaveBeenCalledWith('owner', 'linkedin');
+  });
+
+  it.each(['disabled', 'missing-user', 'invalid-digest', 'wrong-key', 'malformed-header'])('rejects %s machine auth before any DB or network access', async (mode) => {
+    enableAgent();
+    if (mode === 'disabled') agentConfig.agentApiKeySha256 = '';
+    if (mode === 'missing-user') agentConfig.agentUserId = '';
+    if (mode === 'invalid-digest') agentConfig.agentApiKeySha256 = 'not-a-digest';
+    const header = mode === 'wrong-key' ? `Bearer pe_agent_${'v'.repeat(64)}` : mode === 'malformed-header' ? 'Basic invalid' : `Bearer ${agentKey}`;
+    const response = await call({ text: 'Agent post' }, { cookie: null, authorization: header });
+    expect(response.status).toBe(401);
+    expect(await response.text()).not.toContain(agentKey);
+    expect(getConnection).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('does not fall back to a valid browser cookie when an explicit bearer credential is wrong', async () => {
+    enableAgent();
+    expect((await call({ text: 'Hi' }, { authorization: `Bearer pe_agent_${'v'.repeat(64)}` })).status).toBe(401);
+    expect(getConnection).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('rejects caller-supplied user mapping even with a valid agent key', async () => {
+    enableAgent();
+    expect((await call({ text: 'Hi', userId: 'someone-else' }, { cookie: null, authorization: `Bearer ${agentKey}` })).status).toBe(400);
+    expect(getConnection).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('restricts R2 image ownership to the configured agent user', async () => {
+    enableAgent();
+    expect((await call({ text: 'Hi', imageUrls: ['https://cdn.test/assets/media/owner/a.png'] }, { cookie: null, authorization: `Bearer ${agentKey}` })).status).toBe(400);
+    expect(getConnection).toHaveBeenCalledWith('agent-owner', 'linkedin');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('allows agent-owned R2 images using JSON without a browser session', async () => {
+    enableAgent();
+    mockFetch.mockResolvedValueOnce(new Response(png, { headers: { 'content-type': 'image/png' } }));
+    linkedInResponses(1);
+    expect((await call({ text: 'Hi', imageUrls: ['https://cdn.test/assets/media/agent-owner/a.png'] }, { cookie: null, authorization: `Bearer ${agentKey}` })).status).toBe(201);
+    expect(lastPost().content.media.id).toBe('urn:li:image:1');
+  });
+
+  it('accepts two inline base64 PNGs with bearer auth and preserves image byte order', async () => {
+    enableAgent();
+    linkedInResponses(2);
+    const images = [1, 2].map((i) => ({ filename: `${i}.png`, mimeType: 'image/png', base64: png.toString('base64') }));
+    expect((await call({ text: 'Inline gallery', images }, { cookie: null, authorization: `Bearer ${agentKey}` })).status).toBe(201);
+    expect(lastPost().content.multiImage.images.map((image: { id: string }) => image.id)).toEqual(['urn:li:image:1', 'urn:li:image:2']);
+    expect(mockFetch.mock.calls[1][1].body).toEqual(new Uint8Array(png));
+    expect(mockFetch.mock.calls[3][1].body).toEqual(new Uint8Array(png));
+  });
+
+  it('supports inline base64 PNGs with the existing cookie session', async () => {
+    linkedInResponses(1);
+    expect((await call({ text: 'Inline', images: [{ mimeType: 'image/png', base64: png.toString('base64') }] })).status).toBe(201);
+  });
+
+  it.each([
+    null, {}, { mimeType: 'image/png', base64: '' }, { mimeType: 'image/png', base64: 'a===' },
+    { mimeType: 'image/png', base64: 'YQ=' }, { mimeType: 'image/png', base64: 'AB==' },
+    { mimeType: 'image/png', base64: 'data:image/png;base64,AAAA' },
+    { mimeType: 'image/png', base64: 'AAAA\n' }, { mimeType: 'image/png', base64: 'bm90LXBuZw==' },
+    { mimeType: 'image/gif', base64: png.toString('base64') },
+    { mimeType: 'video/mp4', base64: png.toString('base64') },
+    { mimeType: 'image/png', base64: png.toString('base64'), filename: 123 },
+  ])('rejects malformed/non-image base64 data before LinkedIn', async (image) => {
+    expect((await call({ text: 'Inline', images: [image] })).status).toBe(400);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('caps the combined inline image and R2 URL count at 20', async () => {
+    const images = Array(20).fill({ mimeType: 'image/png', base64: png.toString('base64') });
+    expect((await call({ text: 'Too many', images, imageUrls: ['https://cdn.test/assets/media/owner/a.png'] })).status).toBe(400);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('enforces the 4 MiB JSON byte cap before decoding base64 or accessing the DB', async () => {
+    const body = { text: 'Large', images: [{ mimeType: 'image/png', base64: 'A'.repeat(4 * 1024 * 1024) }] };
+    expect((await call(body)).status).toBe(413);
+    expect(getConnection).not.toHaveBeenCalled();
     expect(mockFetch).not.toHaveBeenCalled();
   });
 

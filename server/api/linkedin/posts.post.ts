@@ -8,13 +8,13 @@ import { getSocialConnection } from '../../../src/db/social/social.js';
 import { decrypt } from '../../../src/lib/crypto/crypto.js';
 import { linkedinPublisher } from '../../../src/lib/publisher/linkedin.js';
 import type { MediaItem } from '../../../src/lib/publisher/types.js';
-import { requireUser } from '../../utils/auth.js';
+import { requireLinkedInPostingUser } from '../../utils/linkedin-agent-auth.js';
 import { jsonError } from '../../utils/http.js';
 
 const MAX_IMAGES = 20;
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
 const MAX_MULTIPART_BYTES = 10 * 1024 * 1024;
-const MAX_JSON_BYTES = 64 * 1024;
+const MAX_JSON_BYTES = 4 * 1024 * 1024;
 
 function reject(message: string, statusCode = 400): never {
   throw createError({ statusCode, message, data: { error: message } });
@@ -53,6 +53,7 @@ async function readInput(event: H3Event): Promise<{ text: string; files: File[];
   const bytes = await readLimited(getRequestWebStream(event), limit);
   let text: unknown;
   let imageUrls: unknown = [];
+  let inlineImages: unknown = [];
   const files: File[] = [];
 
   if (mime === 'application/json') {
@@ -61,9 +62,10 @@ async function readInput(event: H3Event): Promise<{ text: string; files: File[];
     catch { reject('Invalid JSON body'); }
     if (!body || typeof body !== 'object' || Array.isArray(body)) reject('Expected a JSON object');
     const input = body as Record<string, unknown>;
-    if (Object.keys(input).some((key) => !['text', 'imageUrls'].includes(key))) reject('Unknown request field');
+    if (Object.keys(input).some((key) => !['text', 'imageUrls', 'images'].includes(key))) reject('Unknown request field');
     text = input.text;
     imageUrls = input.imageUrls ?? [];
+    inlineImages = input.images ?? [];
   } else {
     let form: FormData;
     try {
@@ -94,7 +96,25 @@ async function readInput(event: H3Event): Promise<{ text: string; files: File[];
   if (!Array.isArray(imageUrls) || imageUrls.some((url) => typeof url !== 'string')) {
     reject('imageUrls must be an array of strings');
   }
-  if (files.length + imageUrls.length > MAX_IMAGES) reject('LinkedIn supports up to 20 images');
+  if (!Array.isArray(inlineImages)) reject('images must be an array');
+  if (files.length + imageUrls.length + inlineImages.length > MAX_IMAGES) reject('LinkedIn supports up to 20 images');
+  for (const item of inlineImages) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) reject('Invalid base64 image');
+    const image = item as Record<string, unknown>;
+    if (Object.keys(image).some((key) => !['mimeType', 'base64', 'filename'].includes(key)) ||
+        typeof image.mimeType !== 'string' || !['image/jpeg', 'image/png', 'image/gif'].includes(image.mimeType) ||
+        typeof image.base64 !== 'string' || !image.base64.length ||
+        (image.filename !== undefined && (typeof image.filename !== 'string' || image.filename.length > 255))) {
+      reject('Each image needs a JPEG/PNG/GIF mimeType and standard base64 data');
+    }
+    if (image.base64.length > 4 * Math.ceil(MAX_IMAGE_BYTES / 3)) reject('Each image must be at most 5 MiB', 413);
+    if (image.base64.length % 4 !== 0 || !/^[A-Za-z\d+/]*={0,2}$/.test(image.base64)) reject('Invalid base64 image');
+    const buffer = Buffer.from(image.base64, 'base64');
+    if (buffer.toString('base64') !== image.base64) reject('Invalid base64 image');
+    // Reuse the exact MIME/signature/size validation and upload path for files.
+    imageItem(buffer, image.mimeType, '');
+    files.push(new File([new Uint8Array(buffer)], image.filename ?? 'image', { type: image.mimeType }));
+  }
   return { text, files, imageUrls };
 }
 
@@ -128,11 +148,11 @@ function r2ImageUrl(raw: string, userId: string): URL {
 
 export default defineEventHandler(async (event) => {
   setResponseHeader(event, 'Cache-Control', 'no-store');
-  const user = requireUser(event);
+  const user = requireLinkedInPostingUser(event);
   const origin = getHeader(event, 'origin');
-  if (origin && origin !== new URL(env.appBaseUrl).origin) return jsonError(event, 403, 'forbidden origin');
+  if (user.method === 'cookie' && origin && origin !== new URL(env.appBaseUrl).origin) return jsonError(event, 403, 'forbidden origin');
   const input = await readInput(event);
-  const connection = await getSocialConnection(user.sub, 'linkedin');
+  const connection = await getSocialConnection(user.userId, 'linkedin');
   if (!connection) return jsonError(event, 409, 'LinkedIn is not connected; connect it in Settings');
   if (connection.tokenExpiresAt) {
     const expiresAt = Date.parse(connection.tokenExpiresAt);
@@ -148,7 +168,7 @@ export default defineEventHandler(async (event) => {
 
   // Resolve and validate every requested image before creating any LinkedIn asset.
   // Restrict downloads to this user's existing uploads; never follow redirects.
-  const urls = input.imageUrls.map((url) => r2ImageUrl(url, user.sub));
+  const urls = input.imageUrls.map((url) => r2ImageUrl(url, user.userId));
   const media: MediaItem[] = [];
   for (const file of input.files) {
     if (file.size > MAX_IMAGE_BYTES) reject('Each image must be at most 5 MiB', 413);
