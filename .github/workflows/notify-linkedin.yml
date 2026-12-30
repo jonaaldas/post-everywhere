@@ -1,0 +1,60 @@
+name: Notify LinkedIn drafting bot
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    if: github.event_name == 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send signed webhook
+        env:
+          WEBHOOK_URL: https://api2.cursor.sh/automations/webhook/9b3c2261-9e1a-5bc9-ac53-e82baeed743c
+          WEBHOOK_SECRET: ${{ secrets.GROK_WEBHOOK_SECRET }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -z "${WEBHOOK_SECRET}" ]; then
+            echo "GROK_WEBHOOK_SECRET is not set" >&2
+            exit 1
+          fi
+
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            gh api "repos/${GITHUB_REPOSITORY}/commits/${GITHUB_SHA}" \
+              | jq -cj --arg repo "${GITHUB_REPOSITORY}" --arg branch "${GITHUB_REF_NAME}" '{
+                  repo: $repo,
+                  branch: $branch,
+                  compare_url: null,
+                  commits: [{sha: .sha, message: .commit.message, author: .commit.author.name, url: .html_url}]
+                }' > body.json
+          else
+            jq -cj --arg repo "${GITHUB_REPOSITORY}" --arg branch "${GITHUB_REF_NAME}" '{
+                repo: $repo,
+                branch: $branch,
+                compare_url: .compare,
+                commits: [.commits[] | {sha: .id, message: .message, author: .author.name, url: .url}]
+              }' "${GITHUB_EVENT_PATH}" > body.json
+          fi
+
+          t=$(date +%s)
+          sig=$({ printf '%s.' "${t}"; cat body.json; } | openssl dgst -sha256 -hmac "${WEBHOOK_SECRET}" -r | cut -d' ' -f1)
+
+          set +e
+          status=$(curl -sS --fail-with-body -o response.txt -w '%{http_code}' \
+            -X POST "${WEBHOOK_URL}" \
+            -H 'Content-Type: application/json' \
+            -H "X-Signature: t=${t},v1=${sig}" \
+            --data-binary @body.json)
+          rc=$?
+          set -e
+
+          echo "HTTP status: ${status}"
+          echo "Response body:"
+          cat response.txt 2>/dev/null || true
+          echo
+          exit "${rc}"
